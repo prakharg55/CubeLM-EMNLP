@@ -1,0 +1,21 @@
+# CubeLM - Full Paper Experiments
+# Tested on Python 3.12, CUDA 12.8
+
+# Core ML
+torch==2.9.0
+numpy>=1.26.0
+
+# Transformers + TRL (GRPO) — pinned versions, these have tight interdependencies
+transformers==4.57.3
+trl==0.18.2
+vllm==0.11.2
+datasets>=4.0.0
+accelerate>=1.5.0
+tokenizers>=0.20.0
+
+# Utilities
+einops>=0.8.0
+fancy_einsum
+wandb>=0.18.0
+tqdm>=4.60.0
+matplotlib>=3.8.0

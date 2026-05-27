@@ -1,0 +1,119 @@
+"""
+Convert "fixed SFT, varying pretrain" checkpoints to HuggingFace format.
+"""
+import os
+import torch
+from transformers import GPT2Config, GPT2LMHeadModel
+from cubeLM.tokenizer import get_tokenizer
+
+cube_size = "222"
+n_heads = 8
+n_layers = 8
+n_dim = 512
+SEED = 42
+NUM_PT_EPOCHS = 5
+SFT_EPOCHS = 3
+
+tokenizer, vocab = get_tokenizer(cube_size)
+vocab_size = len(vocab)
+max_length = 50
+
+ckpts_dir = "${DATA_ROOT}/cubeLM/ckpts"
+hf_output_dir = "${DATA_ROOT}/gpt2/final_probes/<user>_models/models_222/fixed_sft"
+os.makedirs(hf_output_dir, exist_ok=True)
+
+gpt2_config = GPT2Config(
+    vocab_size=vocab_size,
+    bos_token_id=vocab_size - 1,
+    eos_token_id=vocab_size - 1,
+    pad_token_id=vocab_size - 1,
+    n_positions=max_length,
+    n_embd=n_dim,
+    n_layer=n_layers,
+    n_head=n_heads,
+)
+
+
+def convert_checkpoint(ckpt_name, out_name):
+    ckpt_path = os.path.join(ckpts_dir, ckpt_name)
+    out_path = os.path.join(hf_output_dir, out_name)
+
+    if not os.path.exists(ckpt_path):
+        print(f"SKIP (not found): {ckpt_path}")
+        return False
+
+    if os.path.exists(out_path) and os.path.isdir(out_path):
+        print(f"SKIP (already converted): {out_path}")
+        return True
+
+    print(f"Converting: {ckpt_name} -> {out_name}")
+
+    model = GPT2LMHeadModel(config=gpt2_config)
+    model.resize_token_embeddings(len(vocab))
+
+    state_dict = torch.load(ckpt_path, map_location="cpu")
+    model.load_state_dict(state_dict, strict=False)
+
+    model.config.architectures = ["GPT2LMHeadModel"]
+    model.eval()
+
+    tokenizer.save_pretrained(out_path)
+    model.save_pretrained(out_path)
+    print(f"  Saved to: {out_path}")
+    return True
+
+
+# === Pretrain per-epoch checkpoints ===
+for k_num in range(1, 9):
+    for ep in range(1, NUM_PT_EPOCHS + 1):
+        convert_checkpoint(
+            f"pretrain_seed_{SEED}_512d_8L_8H_fxsft_r{k_num}of8_epoch{ep}.pt",
+            f"pretrain_fxsft_r{k_num}of8_epoch{ep}")
+
+# === SFT checkpoints ===
+# 0/8: no pretrain
+convert_checkpoint(
+    f"sft_seed_{SEED}_512d_8L_8H_datatype_full_fxsft_r0of8_epoch{SFT_EPOCHS}.pt",
+    f"sft_fxsft_r0of8_epoch{SFT_EPOCHS}")
+
+# 1/8 through 8/8: pretrain + SFT
+for k_num in range(1, 9):
+    for N in range(1, NUM_PT_EPOCHS + 1):
+        convert_checkpoint(
+            f"sft_seed_{SEED}_512d_8L_8H_datatype_full_pretrain_fxsft_r{k_num}of8_pt{N}ep_epoch{SFT_EPOCHS}.pt",
+            f"sft_fxsft_r{k_num}of8_pt{N}ep_epoch{SFT_EPOCHS}")
+
+# === GRPO models ===
+grpo_dir = os.path.join(ckpts_dir, "grpo")
+if os.path.isdir(grpo_dir):
+    for entry in os.listdir(grpo_dir):
+        if "fxsft" not in entry:
+            continue
+        full_path = os.path.join(grpo_dir, entry)
+        if not os.path.isdir(full_path):
+            continue
+        if not os.path.exists(os.path.join(full_path, "config.json")):
+            checkpoints = sorted([d for d in os.listdir(full_path) if d.startswith("checkpoint-")])
+            if checkpoints:
+                full_path = os.path.join(full_path, checkpoints[-1])
+                if not os.path.exists(os.path.join(full_path, "config.json")):
+                    continue
+            else:
+                continue
+
+        out_name = f"grpo_{entry}"
+        out_path = os.path.join(hf_output_dir, out_name)
+
+        if os.path.exists(out_path):
+            print(f"SKIP (already converted): {out_path}")
+            continue
+
+        print(f"Copying GRPO model: {entry} -> {out_name}")
+        model = GPT2LMHeadModel.from_pretrained(full_path)
+        model.config.architectures = ["GPT2LMHeadModel"]
+        model.eval()
+        tokenizer.save_pretrained(out_path)
+        model.save_pretrained(out_path)
+        print(f"  Saved to: {out_path}")
+
+print("\nDone!")
